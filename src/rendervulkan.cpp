@@ -3844,6 +3844,33 @@ bool vulkan_ensure_8bpc_output_images()
 		std::swap( uOutputWidth, uOutputHeight );
 
 	pOutput->outputImages8bpc.clear();
+
+	// Scanned out like the main output images, so they need backend-allocated memory too.
+	if ( GetBackend()->SupportsExternalScanoutBuffers() && g_device.supportsModifiers() )
+	{
+		const uint32_t uFormats[1] = { uDRMFormat };
+		const std::vector<uint64_t> modifiers = GetExternalScanoutModifiers( uFormats, outputImageflags );
+		for ( uint32_t i = 0; i < 3 && !modifiers.empty(); i++ )
+		{
+			std::shared_ptr<gamescope::IBackendScanoutBuffer> pScanoutBuffer =
+				GetBackend()->CreateScanoutBuffer( uOutputWidth, uOutputHeight, uDRMFormat, modifiers, false );
+			if ( !pScanoutBuffer )
+				break;
+
+			wlr_dmabuf_attributes attrs = *pScanoutBuffer->GetDmabufAttributes();
+			gamescope::OwningRc<CVulkanTexture> pImage = new CVulkanTexture();
+			if ( !pImage->BInit( uOutputWidth, uOutputHeight, 1u, uDRMFormat, outputImageflags, &attrs, 0, 0, nullptr, nullptr, pScanoutBuffer ) )
+				break;
+			pOutput->outputImages8bpc.push_back( std::move( pImage ) );
+		}
+
+		if ( pOutput->outputImages8bpc.size() == 3 )
+			return true;
+
+		vk_log.errorf( "Failed to create backend (GBM) 8-bit scanout buffers, falling back to Vulkan allocation" );
+		pOutput->outputImages8bpc.clear();
+	}
+
 	for ( uint32_t i = 0; i < 3; i++ )
 	{
 		gamescope::OwningRc<CVulkanTexture> pImage = new CVulkanTexture();
