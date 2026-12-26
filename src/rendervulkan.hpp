@@ -633,6 +633,7 @@ struct VulkanOutput_t
 
 	std::array<gamescope::OwningRc<CVulkanTexture>, 2> pScreenshotTextures;
 	std::array<gamescope::OwningRc<CVulkanTexture>, 2> pCaptureTextures;
+	gamescope::OwningRc<CVulkanTexture> pCaptureYUVTexture;
 
 	// NIS and FSR
 	gamescope::OwningRc<CVulkanTexture> tmpOutput;

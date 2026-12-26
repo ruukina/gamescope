@@ -3576,6 +3576,7 @@ bool vulkan_remake_swapchain( void )
 		pScreenshotTexture = nullptr;
 	for (auto& pCaptureTexture : pOutput->pCaptureTextures)
 		pCaptureTexture = nullptr;
+	pOutput->pCaptureYUVTexture = nullptr;
 
 	bool bRet = vulkan_make_swapchain( pOutput );
 	assert( bRet ); // Something has gone horribly wrong!
@@ -3919,6 +3920,7 @@ bool vulkan_remake_output_images()
 		pScreenshotTexture = nullptr;
 	for (auto& pCaptureTexture : pOutput->pCaptureTextures)
 		pCaptureTexture = nullptr;
+	pOutput->pCaptureYUVTexture = nullptr;
 
 	if ( vulkan_defer_output_images() )
 	{
@@ -4561,6 +4563,27 @@ void bind_all_layers(CVulkanCmdBuffer* cmdBuffer, const struct FrameInfo_t *fram
 	}
 }
 
+// Device-local NV12 target for captures that end up in host memory.
+static gamescope::Rc<CVulkanTexture> acquire_capture_yuv_texture( uint32_t width, uint32_t height )
+{
+	auto& pTexture = g_output.pCaptureYUVTexture;
+	if ( !pTexture || pTexture->width() != width || pTexture->height() != height )
+	{
+		CVulkanTexture::createFlags textureFlags;
+		textureFlags.bStorage = true;
+		textureFlags.bTransferSrc = true;
+
+		pTexture = new CVulkanTexture();
+		if ( !pTexture->BInit( width, height, 1u, DRM_FORMAT_NV12, textureFlags ) )
+		{
+			pTexture = nullptr;
+			return nullptr;
+		}
+	}
+
+	return pTexture.get();
+}
+
 std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo, gamescope::Rc<CVulkanTexture> pScreenshotTexture, gamescope::Rc<CVulkanTexture> pYUVOutTexture )
 {
 	EOTF outputTF = frameInfo->outputEncodingEOTF;
@@ -4602,7 +4625,13 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo, 
 		{
 			cmdBuffer->bindTexture(i, nullptr);
 		}
-		cmdBuffer->bindTarget(pYUVOutTexture);
+
+		// Storage writes to host memory cross PCIe a texel at a time, which takes
+		// tens of milliseconds at 4K. Convert in device memory and copy the result.
+		gamescope::Rc<CVulkanTexture> pYUVTarget;
+		if ( pYUVOutTexture->mappedData() )
+			pYUVTarget = acquire_capture_yuv_texture( pYUVOutTexture->width(), pYUVOutTexture->height() );
+		cmdBuffer->bindTarget( pYUVTarget ? pYUVTarget : pYUVOutTexture );
 
 		const int pixelsPerGroup = 8;
 
@@ -4610,6 +4639,29 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo, 
 		const int dispatchSize = pixelsPerGroup * 2;
 
 		cmdBuffer->dispatch(div_roundup(pYUVOutTexture->width(), dispatchSize), div_roundup(pYUVOutTexture->height(), dispatchSize));
+
+		if ( pYUVTarget )
+		{
+			const uint32_t uWidth = pYUVOutTexture->width();
+			const uint32_t uHeight = pYUVOutTexture->height();
+
+			auto planeCopy = []( VkImageAspectFlags aspect, uint32_t uPlaneWidth, uint32_t uPlaneHeight )
+			{
+				return VkImageCopy
+				{
+					.srcSubresource = { .aspectMask = aspect, .layerCount = 1 },
+					.dstSubresource = { .aspectMask = aspect, .layerCount = 1 },
+					.extent = { .width = uPlaneWidth, .height = uPlaneHeight, .depth = 1 },
+				};
+			};
+
+			const std::array<VkImageCopy, 2> regions =
+			{
+				planeCopy( VK_IMAGE_ASPECT_PLANE_0_BIT, uWidth, uHeight ),
+				planeCopy( VK_IMAGE_ASPECT_PLANE_1_BIT, uWidth / 2, uHeight / 2 ),
+			};
+			cmdBuffer->copyImageRegions( pYUVTarget, pYUVOutTexture, regions );
+		}
 	}
 
 	uint64_t sequence = g_device.submit(std::move(cmdBuffer));
