@@ -4191,7 +4191,7 @@ void vulkan_garbage_collect( void )
 	g_device.garbageCollect();
 }
 
-static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace )
+static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_t width, uint32_t height, bool exportable, bool mappable, uint32_t drmFormat, EStreamColorspace colorspace )
 {
 	for (auto& pTexture : pool)
 	{
@@ -4209,7 +4209,7 @@ static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_
 			pTexture = new CVulkanTexture();
 
 			CVulkanTexture::createFlags textureFlags;
-			textureFlags.bMappable = true;
+			textureFlags.bMappable = mappable;
 			textureFlags.bTransferDst = true;
 			textureFlags.bStorage = true;
 			textureFlags.bSampled = true; // required for RGB-to-NV12 shader to sample this texture
@@ -4238,7 +4238,7 @@ static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_
 
 gamescope::Rc<CVulkanTexture> vulkan_acquire_screenshot_texture(uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace)
 {
-	auto texture = acquire_pooled_texture(g_output.pScreenshotTextures, width, height, exportable, drmFormat, colorspace);
+	auto texture = acquire_pooled_texture(g_output.pScreenshotTextures, width, height, exportable, true, drmFormat, colorspace);
 	if (!texture)
 		vk_log.errorf("Unable to acquire screenshot texture. Out of textures.");
 	return texture;
@@ -4246,7 +4246,9 @@ gamescope::Rc<CVulkanTexture> vulkan_acquire_screenshot_texture(uint32_t width, 
 
 gamescope::Rc<CVulkanTexture> vulkan_acquire_capture_texture(uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace)
 {
-	auto texture = acquire_pooled_texture(g_output.pCaptureTextures, width, height, exportable, drmFormat, colorspace);
+	// Only the GPU touches these: they are the RGB source of the NV12 conversion.
+	// Mappable memory is host memory, which would send every frame over PCIe twice.
+	auto texture = acquire_pooled_texture(g_output.pCaptureTextures, width, height, exportable, false, drmFormat, colorspace);
 	if (!texture)
 		vk_log.errorf("Unable to acquire capture texture. Out of textures.");
 	return texture;
@@ -4258,7 +4260,7 @@ uint32_t vulkan_get_rgb10_capture_format( void )
 {
 	static uint32_t s_uFormat = []()
 	{
-		// Pooled capture textures are mappable, hence linear-tiled.
+		// Pooled screenshot textures are mappable, hence linear-tiled.
 		VkFormatProperties props;
 		g_device.vk.GetPhysicalDeviceFormatProperties( g_device.physDev(), VK_FORMAT_A2R10G10B10_UNORM_PACK32, &props );
 		constexpr VkFormatFeatureFlags uNeeded = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
