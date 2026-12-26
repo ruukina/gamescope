@@ -3081,6 +3081,8 @@ static void carry_override_underlay( focus_t *pFocus, steamcompmgr_win_t *pPrevi
 // Synthetic focus for the capture stream, connector fields never populated.
 static global_focus_t s_PipewireFocus{};
 
+gamescope::ConVar<int> cv_pipewire_max_fps( "pipewire_max_fps", 0, "Maximum rate at which frames are captured for the PipeWire stream. 0 = capture every new frame." );
+
 static void paint_pipewire()
 {
 	static struct pipewire_buffer *s_pPipewireBuffer = nullptr;
@@ -3218,6 +3220,22 @@ static void paint_pipewire()
 	     ulOverlayCommitId == s_ulLastOverlayCommitId &&
 	     uOverlayOpacity == s_uLastOverlayOpacity )
 		return;
+
+	// Skip before recording the commits as seen, so a later vblank still picks them up.
+	if ( cv_pipewire_max_fps > 0 )
+	{
+		static uint64_t s_ulNextCaptureTime = 0;
+		const uint64_t ulInterval = 1'000'000'000ul / uint64_t( cv_pipewire_max_fps );
+		// Tolerate vblank jitter so a matching refresh rate doesn't drop every other frame.
+		const uint64_t ulSlack = ulInterval / 8;
+		const uint64_t ulNow = get_time_in_nanos();
+
+		if ( ulNow + ulSlack < s_ulNextCaptureTime )
+			return;
+
+		// Advance from the deadline to hold the average rate, unless we fell behind.
+		s_ulNextCaptureTime = std::max( s_ulNextCaptureTime + ulInterval, ulNow );
+	}
 
 	s_ulLastFocusCommitId = ulFocusCommitId;
 	s_ulLastOverrideCommitId = ulOverrideCommitId;
